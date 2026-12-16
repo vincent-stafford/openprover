@@ -26,7 +26,7 @@ Modes:
 - **Claude** (default): [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude` command on PATH)
 - **Leanstral** (alternative): Mistral's Lean-specialized model; requires `MISTRAL_API_KEY` (get one at https://console.mistral.ai/)
 - **GLM** (alternative): requires `GLM_API_KEY`
-- **OpenRouter** (alternative): Kimi K2.5, MiniMax M2.5/M2.7; requires `OPENROUTER_API_KEY`
+- **OpenRouter** (alternative): every OpenAI text model on OpenRouter (GPT-4o/4.1, GPT-5.x, GPT-6.x, gpt-oss, ...), Kimi K2.5, MiniMax M2.5/M2.7, Gemini 4 Carbon; requires `OPENROUTER_API_KEY`
 - **Local models** (alternative): any OpenAI-compatible server such as [vLLM](https://github.com/vllm-project/vllm); pass `--provider-url` to point at it
 
 ## Install
@@ -77,6 +77,9 @@ openprover --theorem examples/cauchy_schwarz.md --model glm-5
 
 # Use Kimi K2.5 via OpenRouter
 openprover --theorem examples/cauchy_schwarz.md --model kimi-k2.5
+
+# Use an OpenAI model via OpenRouter (any OpenRouter id without the "openai/" prefix)
+openprover --theorem examples/cauchy_schwarz.md --model gpt-5.5
 
 # Use a local model (via vLLM)
 openprover --theorem examples/infinite_primes.md --model minimax-m2.5 --provider-url http://localhost:8000
@@ -130,7 +133,7 @@ openprover --theorem examples/addition.md \
 | `--provider-url` | `http://localhost:8000` | Server URL for local models |
 | `--answer-reserve` | `4096` | Tokens reserved for answer after thinking (local models) |
 
-Available models: `sonnet`, `opus` (Claude); `leanstral` (Mistral, requires `MISTRAL_API_KEY`); `glm-5` (requires `GLM_API_KEY`); `kimi-k2.5`, `minimax-m2.5`, `minimax-m2.7` (OpenRouter, requires `OPENROUTER_API_KEY`). For local models, pass any model name supported by your server together with `--provider-url`.
+Available models: `sonnet`, `opus` (Claude); `leanstral` (Mistral, requires `MISTRAL_API_KEY`); `glm-5` (requires `GLM_API_KEY`); `kimi-k2.5`, `minimax-m2.5`, `minimax-m2.7`, `gemini-4-carbon`, and every OpenAI text model on OpenRouter under its id without the `openai/` prefix, e.g. `gpt-5.5`, `gpt-6.3-astra`, `gpt-4.1`, `gpt-oss-120b` (OpenRouter, requires `OPENROUTER_API_KEY`; run `openprover --help` for the full list). For local models, pass any model name supported by your server together with `--provider-url`.
 
 ### TUI controls
 

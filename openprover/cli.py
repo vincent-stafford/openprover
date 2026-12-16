@@ -11,7 +11,8 @@ from pathlib import Path
 
 from openprover import __version__
 from .budget import Budget, parse_duration
-from .llm import LLMClient, GLMClient, HFClient, MistralClient, OpenRouterClient
+from .llm import (LLMClient, GLMClient, HFClient, MistralClient, OpenRouterClient,
+                  OPENROUTER_MODEL_ALIASES)
 from .prover import Prover, slugify
 from .tui import TUI, HeadlessTUI
 
@@ -231,12 +232,12 @@ def _cmd_prove():
         prog="openprover",
         description="Theorem prover powered by language models",
     )
-    model_choices = ["sonnet", "opus", "minimax-m2.5", "leanstral", "glm-5", "kimi-k2.5", "minimax-m2.7"]
+    model_choices = ["sonnet", "opus", "leanstral", "glm-5", *OPENROUTER_MODEL_ALIASES]
     parser.add_argument("run_dir", nargs="?", help="Working directory (resumes if it contains an existing run)")
     parser.add_argument("--theorem", metavar="FILE", help="Path to theorem statement file (.md)")
-    parser.add_argument("--model", default="sonnet", choices=model_choices, help="Model to use for both planner and worker (default: sonnet)")
-    parser.add_argument("--planner-model", choices=model_choices, default=None, help="Override model for planner (defaults to --model)")
-    parser.add_argument("--worker-model", choices=model_choices, default=None, help="Override model for worker (defaults to --model)")
+    parser.add_argument("--model", default="sonnet", choices=model_choices, metavar="MODEL", help="Model to use for both planner and worker (default: sonnet). One of: " + ", ".join(model_choices))
+    parser.add_argument("--planner-model", choices=model_choices, metavar="MODEL", default=None, help="Override model for planner (defaults to --model)")
+    parser.add_argument("--worker-model", choices=model_choices, metavar="MODEL", default=None, help="Override model for worker (defaults to --model)")
     parser.add_argument("--provider-url", default="http://localhost:8000", help="Server URL for local models (default: http://localhost:8000)")
     budget_group = parser.add_mutually_exclusive_group()
     budget_group.add_argument("--max-tokens", type=int, default=None, metavar="N", help="Output token budget (mutually exclusive with --max-time)")
@@ -305,12 +306,9 @@ def _cmd_prove():
         "glm-5": "glm-5",
     }
     GLM_BASE_URL = "https://api.z.ai/api/coding/paas/v4"
-    # OpenRouter hosts several models under an OpenAI-compatible API.
-    OPENROUTER_MODEL_MAP = {
-        "kimi-k2.5": "moonshotai/kimi-k2.5",
-        "minimax-m2.5": "minimax/minimax-m2.5",
-        "minimax-m2.7": "minimax/minimax-m2.7",
-    }
+    # OpenRouter hosts several models under an OpenAI-compatible API,
+    # including every OpenAI text model (e.g. gpt-5.5, gpt-4.1, gpt-oss-120b).
+    OPENROUTER_MODEL_MAP = OPENROUTER_MODEL_ALIASES
     VLLM_MODELS: set[str] = set()  # vLLM-served local models (currently none)
     MISTRAL_MODELS = {"leanstral"}  # Mistral Conversations API
     CLAUDE_MODELS = {"sonnet", "opus"}
@@ -441,7 +439,7 @@ def _cmd_prove():
         if not args.lean_project:
             parser.error("--lean-worker-tools requires --lean-project")
         if worker_model not in TOOL_CAPABLE_MODELS:
-            parser.error("--lean-worker-tools requires a tool-capable worker model (sonnet, opus, minimax-m2.5, leanstral, glm-5, kimi-k2.5, or minimax-m2.7)")
+            parser.error("--lean-worker-tools requires a tool-capable worker model (sonnet, opus, leanstral, glm-5, or an OpenRouter model)")
         # Auto-fetch Lean Explore data if not available
         from .lean.data import is_lean_data_available, fetch_lean_data
         if not is_lean_data_available():

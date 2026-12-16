@@ -20,17 +20,14 @@ from pathlib import Path
 from openprover.lean.core import (
     LeanTheorem, LeanWorkDir, lean_has_errors, run_lean_check,
 )
-from openprover.llm import LLMClient, GLMClient, MistralClient, OpenRouterClient
+from openprover.llm import (LLMClient, GLMClient, MistralClient, OpenRouterClient,
+                            OPENROUTER_MODEL_ALIASES)
 from openprover.llm._base import is_rate_limited_error, is_transient_error
 
 logger = logging.getLogger("baseline")
 
 MISTRAL_MODEL_MAP = {"leanstral": "labs-leanstral-2603"}
-OPENROUTER_MODEL_MAP = {
-    "kimi-k2.5": "moonshotai/kimi-k2.5",
-    "minimax-m2.5": "minimax/minimax-m2.5",
-    "minimax-m2.7": "minimax/minimax-m2.7",
-}
+OPENROUTER_MODEL_MAP = OPENROUTER_MODEL_ALIASES
 CLAUDE_MODELS = {"sonnet", "opus"}
 GLM_MODEL_MAP = {"glm-5": "glm-5"}
 GLM_BASE_URL = "https://api.z.ai/api/coding/paas/v4"

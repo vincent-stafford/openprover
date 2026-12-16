@@ -15,7 +15,7 @@ llm/
   claude.py     LLMClient - Claude CLI wrapper (default backend)
   mistral.py    MistralClient - Mistral Conversations API (Leanstral)
   glm.py        GLMClient - Z.ai OpenAI-compatible API (GLM-5)
-  openrouter.py OpenRouterClient - OpenRouter API (Kimi K2.5, MiniMax M2.5/M2.7)
+  openrouter.py OpenRouterClient - OpenRouter API (OpenAI GPT models, Kimi K2.5, MiniMax M2.5/M2.7, Gemini)
   hf.py         HFClient - local OpenAI-compatible servers (vLLM, serve_hf.py)
 lean/
   core.py       Lean 4 integration: parsing, assembly, verification
@@ -72,7 +72,7 @@ Model routing maps short names to backends:
 - `sonnet`, `opus` - `LLMClient` (Claude CLI)
 - `leanstral` - `MistralClient` (Mistral Conversations API)
 - `glm-5` - `GLMClient` (Z.ai native API)
-- `kimi-k2.5`, `minimax-m2.5`, `minimax-m2.7` - `OpenRouterClient`
+- `kimi-k2.5`, `minimax-m2.5`, `minimax-m2.7`, `gemini-4-carbon`, and all OpenAI text models (`gpt-5.5`, `gpt-4.1`, `gpt-oss-120b`, ...) - `OpenRouterClient`. Per-model limits and supported parameters live in `MODEL_SPECS` in `llm/openrouter.py`; `temperature`/`top_p` and `reasoning` are only sent to models that accept them.
 
 Run configuration is saved to `run_config.toml` in the work directory on fresh starts and restored on resume. CLI flags override saved values. Version mismatch between the saved config and the running binary is rejected.
 

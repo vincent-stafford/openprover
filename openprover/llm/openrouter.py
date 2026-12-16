@@ -15,16 +15,111 @@ import time
 import urllib.request
 import urllib.error
 from pathlib import Path
+from typing import NamedTuple
 
 from ._base import Interrupted, archive
 
 logger = logging.getLogger("openprover.llm")
 
 
-MODEL_CONTEXT_LENGTHS = {
-    "moonshotai/kimi-k2.5": 262_144,
-    "minimax/minimax-m2.5": 196_608,
-    "minimax/minimax-m2.7": 196_608,
+class ModelSpec(NamedTuple):
+    """What an OpenRouter model accepts, from its `/api/v1/models` entry."""
+
+    context_length: int
+    # Provider cap on completion tokens; requests above it are rejected.
+    # None means "no known cap".
+    max_completion_tokens: int | None = None
+    # Accepts the `reasoning` parameter (and spends tokens on reasoning).
+    reasoning: bool = True
+    # Accepts `temperature` / `top_p`.  OpenAI's GPT-5+ reasoning models
+    # (and the gpt-*-chat aliases) do not support sampling parameters.
+    sampling: bool = True
+
+
+_NON_OPENAI_MODELS = {
+    "moonshotai/kimi-k2.5": ModelSpec(262_144),
+    "minimax/minimax-m2.5": ModelSpec(196_608),
+    "minimax/minimax-m2.7": ModelSpec(196_608),
+    "google/gemini-4-carbon": ModelSpec(1_048_576, 943_718),
+}
+
+# Every OpenAI text-output model OpenRouter serves (snapshot of
+# https://openrouter.ai/api/v1/models, 2026-12-16).  Excluded: `:batch`
+# variants (asynchronous, not usable for interactive chat) and models whose
+# output is image/audio (gpt-5.4-image-2, gpt-audio, gpt-audio-mini).
+# To refresh: keep ids starting with "openai/" whose output_modalities is
+# ["text"]; context_length and top_provider.max_completion_tokens give the
+# first two fields; reasoning = "reasoning" in supported_parameters;
+# sampling = "temperature" and "top_p" in supported_parameters.
+OPENAI_MODELS = {
+    "openai/gpt-4.1":                 ModelSpec(1_047_576, 32_768, reasoning=False, sampling=True),
+    "openai/gpt-4.1-mini":            ModelSpec(1_047_576, 32_768, reasoning=False, sampling=True),
+    "openai/gpt-4.1-nano":            ModelSpec(1_047_576, 942_818, reasoning=False, sampling=True),
+    "openai/gpt-4o":                  ModelSpec(128_000, 16_384, reasoning=False, sampling=True),
+    "openai/gpt-4o-2024-05-13":       ModelSpec(128_000, 4_096, reasoning=False, sampling=True),
+    "openai/gpt-4o-2024-08-06":       ModelSpec(128_000, 16_384, reasoning=False, sampling=True),
+    "openai/gpt-4o-2024-11-20":       ModelSpec(128_000, 16_384, reasoning=False, sampling=True),
+    "openai/gpt-4o-mini":             ModelSpec(128_000, 16_384, reasoning=False, sampling=True),
+    "openai/gpt-4o-mini-2024-07-18":  ModelSpec(128_000, 16_384, reasoning=False, sampling=True),
+    "openai/gpt-5":                   ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5-mini":              ModelSpec(400_000, 360_000, reasoning=True, sampling=False),
+    "openai/gpt-5-nano":              ModelSpec(400_000, 360_000, reasoning=True, sampling=False),
+    "openai/gpt-5.1":                 ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.1-codex":           ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.1-codex-max":       ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.1-codex-mini":      ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.2":                 ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.2-chat":            ModelSpec(128_000, 32_000, reasoning=False, sampling=False),
+    "openai/gpt-5.2-codex":           ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.2-pro":             ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.3-codex":           ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.4":                 ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.4-mini":            ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.4-nano":            ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.4-pro":             ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.5":                 ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.5-pro":             ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.6-cyber":           ModelSpec(400_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.6-luna":            ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.6-luna-pro":        ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.6-sol":             ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.6-sol-pro":         ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.6-terra":           ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-5.6-terra-pro":       ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6-astra":             ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6-astra-pro":         ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6-luna":              ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6-luna-pro":          ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6-sol":               ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6-sol-pro":           ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.1-sol":             ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.1-sol-pro":         ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.1-terra":           ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.1-terra-pro":       ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.2-astra":           ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.2-astra-pro":       ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.2-sol":             ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.2-sol-pro":         ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-6.3-astra":           ModelSpec(1_050_000, 128_000, reasoning=True, sampling=False),
+    "openai/gpt-chat-latest":         ModelSpec(400_000, 128_000, reasoning=False, sampling=False),
+    "openai/gpt-oss-120b":            ModelSpec(131_072, 117_964, reasoning=True, sampling=True),
+    "openai/gpt-oss-20b":             ModelSpec(131_072, 117_964, reasoning=True, sampling=True),
+    "openai/gpt-oss-safeguard-20b":   ModelSpec(131_072, 65_536, reasoning=True, sampling=True),
+}
+
+MODEL_SPECS: dict[str, ModelSpec] = {**_NON_OPENAI_MODELS, **OPENAI_MODELS}
+
+MODEL_CONTEXT_LENGTHS = {m: s.context_length for m, s in MODEL_SPECS.items()}
+
+# Short names accepted on the command line -> OpenRouter model ids.
+# OpenAI models are addressed by their id without the "openai/" prefix
+# (e.g. `--model gpt-5.5`).
+MODEL_ALIASES = {
+    "kimi-k2.5": "moonshotai/kimi-k2.5",
+    "minimax-m2.5": "minimax/minimax-m2.5",
+    "minimax-m2.7": "minimax/minimax-m2.7",
+    "gemini-4-carbon": "google/gemini-4-carbon",
+    **{m.removeprefix("openai/"): m for m in OPENAI_MODELS},
 }
 
 # Per-response completion cap when reasoning is enabled. Reasoning tokens
@@ -70,10 +165,10 @@ class OpenRouterClient:
         referer: str = DEFAULT_REFERER,
         title: str = DEFAULT_TITLE,
     ):
-        if model not in MODEL_CONTEXT_LENGTHS:
+        if model not in MODEL_SPECS:
             raise ValueError(
                 f"Unknown OpenRouter model {model!r}. "
-                f"Known models: {', '.join(MODEL_CONTEXT_LENGTHS)}"
+                f"Known models: {', '.join(MODEL_SPECS)}"
             )
         if not api_key:
             raise ValueError("OpenRouter api_key is required")
@@ -83,14 +178,16 @@ class OpenRouterClient:
         self.archive_dir = archive_dir
         self.call_count = 0
         self.total_cost = 0.0
-        self.context_length = MODEL_CONTEXT_LENGTHS[model]
+        self.spec = MODEL_SPECS[model]
+        self.context_length = self.spec.context_length
         self.answer_reserve = answer_reserve
-        self.reasoning_effort = reasoning_effort
+        # Non-reasoning models (e.g. gpt-4o, gpt-4.1) reject the parameter.
+        self.reasoning_effort = reasoning_effort if self.spec.reasoning else None
         # When reasoning is on, reasoning + visible content share the cap,
         # so use a large ceiling instead of answer_reserve (which sizes the
         # *answer* only). Otherwise answer_reserve is the full budget.
         self.max_output_tokens = (
-            MAX_COMPLETION_TOKENS_REASONING if reasoning_effort else answer_reserve
+            MAX_COMPLETION_TOKENS_REASONING if self.reasoning_effort else answer_reserve
         )
         self.referer = referer
         self.title = title
@@ -228,17 +325,20 @@ class OpenRouterClient:
 
     def _build_payload(self, messages, tools, max_tokens, stream):
         effective_max = max_tokens if max_tokens is not None else self.max_output_tokens
+        if self.spec.max_completion_tokens is not None:
+            effective_max = min(effective_max, self.spec.max_completion_tokens)
         payload = {
             "model": self.model,
             "messages": messages,
             "max_tokens": effective_max,
-            "temperature": 0.6,
-            "top_p": 0.95,
             "stream": stream,
             # Ask OpenRouter to include usage (prompt/completion tokens + cost
             # in USD) in the final chunk / response body.
             "usage": {"include": True},
         }
+        if self.spec.sampling:
+            payload["temperature"] = 0.6
+            payload["top_p"] = 0.95
         if stream:
             payload["stream_options"] = {"include_usage": True}
         if self.reasoning_effort:
