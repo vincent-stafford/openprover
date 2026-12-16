@@ -149,11 +149,24 @@ class Repo:
 
     def resolve_wikilinks(self, text: str) -> str:
         """Find [[slug]] references, return formatted appendix."""
+        return self.resolve_refs(text)[0]
+
+    @staticmethod
+    def find_slugs(text: str) -> set[str]:
+        return set(re.findall(r'\[\[([a-z0-9_/.-]+)\]\]', text))
+
+    def resolve_refs(self, text: str, exclude=()) -> tuple[str, list[str]]:
+        """Resolve [[slug]] references in *text*.
+
+        Returns (appendix, missing): the formatted contents of every
+        referenced item (slugs in *exclude* are skipped), and the slugs
+        that do not exist in the repo.  Missing items still get a
+        "(not found)" entry so the reader knows the link was dangling.
+        """
         slugs = re.findall(r'\[\[([a-z0-9_/.-]+)\]\]', text)
-        if not slugs:
-            return ""
         parts = []
-        seen = set()
+        missing: list[str] = []
+        seen = set(exclude)
         for slug in slugs:
             if slug in seen:
                 continue
@@ -163,7 +176,8 @@ class Repo:
                 parts.append(f"## [[{slug}]]\n\n{content}")
             else:
                 parts.append(f"## [[{slug}]]\n\n(not found)")
-        return "\n\n".join(parts)
+                missing.append(slug)
+        return "\n\n".join(parts), missing
 
 
 class _TUILogHandler(logging.Handler):
@@ -197,8 +211,10 @@ class Prover:
                  history_budget: int = 0,
                  on_budget_out: str | None = None,
                  on_rate_limited: str | None = None,
-                 verifier: bool = True):
+                 verifier: bool = True,
+                 research: bool = False):
         self.model = model_name
+        self.research = research
         self._make_llm = make_llm
         self._make_worker_llm = make_worker_llm or make_llm
         self.lean_items = lean_items
@@ -273,7 +289,7 @@ class Prover:
             if self.proof_md_text and self.mode == "formalize_only":
                 (self.work_dir / "PROOF.md").write_text(self.proof_md_text)
             self.whiteboard = prompts.format_initial_whiteboard(
-                self.theorem_text, mode=self.mode,
+                self.theorem_text, mode=self.mode, research=self.research,
             )
             (self.work_dir / "WHITEBOARD.md").write_text(self.whiteboard)
 
@@ -642,10 +658,14 @@ class Prover:
             isolation=self.isolation,
             lean_mode=self.mode,
             lean_items=self.lean_items,
+            research=self.research,
         )
         plan = None
         parse_error = ""
         last_resp = None
+        # Set when the planner hit its output limit and its decision had to be
+        # forced from a cut-off response; such a step may not submit a proof.
+        self._planner_truncated = False
 
         for attempt in range(MAX_PARSE_RETRIES + 1):
             if attempt > 0:
@@ -713,6 +733,7 @@ class Prover:
                 finish = resp.get("finish_reason", "")
                 if finish in ("length", "max_tokens") and attempt == 0:
                     logger.info("Planner truncated (finish_reason=%s) - Phase 2", finish)
+                    self._planner_truncated = True
                     self.tui.log("Planner output truncated - forcing decision...", color="yellow")
                     while True:
                         self.tui.stream_start("forcing decision", tab="planner")
@@ -871,6 +892,16 @@ class Prover:
             elif action == "write_items":
                 self.tui.step_entries[self._step_idx]["write_items"] = plan.get("items", [])
                 self._handle_write_items(plan, step_dir)
+            elif (action in ("submit_proof", "submit_lean_proof")
+                  and getattr(self, "_planner_truncated", False)):
+                self.tui.log(f"{action} refused: planner output was truncated",
+                             color="yellow")
+                self._push_output(
+                    f"{action} refused: your response hit the output limit and "
+                    f"this decision was forced from a cut-off response. Nothing was "
+                    f"submitted. Re-issue the submission in a complete response "
+                    f"(keep the planning output short)."
+                )
             elif action == "submit_proof":
                 result = self._handle_submit_proof(plan, step_dir)
             elif action == "submit_lean_proof":
@@ -1041,6 +1072,13 @@ class Prover:
             self._push_output(f"submit_proof rejected: repo item [[{proof_slug}]] not found.")
             return "continue"
 
+        if self.research and self.verifier:
+            review = self._review_submission(proof_slug, content, _step_dir)
+            if review is None or not review.accepted:
+                status = review.verdict_line() if review else "no verdict produced"
+                self.tui.log(f"submit_proof rejected by review: {status}", color="yellow")
+                return "continue"
+
         self.proof_text = content
         (self.work_dir / "PROOF.md").write_text(content)
         self.tui.log(f"PROOF.md written from [[{proof_slug}]]", color="green")
@@ -1048,6 +1086,44 @@ class Prover:
         feedback = f"PROOF.md written from [[{proof_slug}]]."
 
         return self._check_completion(feedback)
+
+    def _review_submission(self, slug: str, content: str, step_dir: Path):
+        """Research mode: review the exact submitted proof before accepting it.
+
+        The proof is checked against the theorem with every [[item]] it cites
+        supplied, so acceptance depends on a review of the submitted text
+        itself, not on an earlier review of some other worker output.
+        Returns the parsed Review, or None if no verdict was produced.
+        """
+        refs, missing = self.repo.resolve_refs(content)
+        task = (
+            "Check that the following submitted proof proves the target "
+            "theorem exactly as stated (same hypotheses, quantifiers and "
+            "conclusion, no weakening).\n\n"
+            f"# Target theorem\n\n{self.theorem_text}"
+        )
+        vid = f"submit_review_{self.step_num}"
+        self.tui.add_worker_tab(vid, "Review submission",
+                                task_description=f"Reviewing [[{slug}]]")
+        resp = self._run_verifier(
+            task, content, vid,
+            step_dir / "submit_review_call.md",
+            referenced_materials=refs, missing_refs=missing,
+        )
+        self.tui.mark_worker_done(vid)
+        self._track_output_tokens(resp)
+        text = resp.get("result", "") or ""
+        (step_dir / "submit_review.md").write_text(text)
+        review = prompts.parse_review(text)
+        if review is None or not review.accepted:
+            status = review.verdict_line() if review else "VERDICT: none produced"
+            self._push_output(
+                f"submit_proof rejected: the review of [[{slug}]] did not accept "
+                f"it ({status}). Nothing was submitted.\n\n## Review\n\n{text}"
+            )
+        else:
+            self._push_output(f"Review of [[{slug}]]: {review.verdict_line()}")
+        return review
 
     @staticmethod
     def _strip_lean_comments(text: str) -> str:
@@ -1592,6 +1668,7 @@ class Prover:
                             result = wresp["result"] if wresp else ""
                             all_parts.append(
                                 f"## Worker {orig_idx}: {first_line}\n\n{result}"
+                                + self._operational_notes(wresp)
                             )
                             (workers_dir / f"result_{orig_idx}.md").write_text(
                                 result or "")
@@ -1615,7 +1692,8 @@ class Prover:
                 desc = task.get("description", "")
                 first_line = desc.split("\n")[0][:60] if desc else f"Worker {i}"
                 result = wresp["result"] if wresp else ""
-                all_parts.append(f"## Worker {i}: {first_line}\n\n{result}")
+                all_parts.append(f"## Worker {i}: {first_line}\n\n{result}"
+                                 + self._operational_notes(wresp))
                 (workers_dir / f"result_{i}.md").write_text(result or "")
                 # Append verifier result if available
                 if i in verifier_resps:
@@ -1761,6 +1839,44 @@ class Prover:
         self.tui.snapshot_worker_tabs(self.step_num)
         return "continue"
 
+    @staticmethod
+    def _operational_notes(wresp: dict | None) -> str:
+        """Planner-facing notes on delivery problems, kept apart from the math.
+
+        Timeouts, cut-off output and dangling [[links]] are operational
+        failures: they say nothing about whether the mathematics is right, and
+        the fix is to repair the input or split the task, not to change the
+        mathematical approach.
+        """
+        if not wresp:
+            return ""
+        notes = []
+        err = wresp.get("error")
+        if err and err != "interrupted":
+            notes.append(
+                "OPERATIONAL FAILURE (not reviewed): the worker call failed "
+                "before producing mathematics. This is not evidence about the "
+                "task; retry or split it."
+            )
+        if wresp.get("incomplete"):
+            notes.append(
+                f"INCOMPLETE OUTPUT: the worker stopped early "
+                f"({wresp['incomplete']}) and was forced to a final answer. "
+                f"Treat missing parts as unfinished, not as wrong; consider a "
+                f"smaller task."
+            )
+        missing = wresp.get("missing_refs") or []
+        if missing:
+            listed = ", ".join(f"[[{m}]]" for m in missing)
+            notes.append(
+                f"MISSING MATERIAL: {listed} did not resolve to any repo item, "
+                f"so the worker and reviewer never saw it. Fix the link or "
+                f"include the content."
+            )
+        if not notes:
+            return ""
+        return "\n\n" + "\n".join(f"> [{n}]" for n in notes)
+
     def _run_worker(self, task: dict, worker_id: str,
                     archive_path: Path | None = None) -> dict:
         """Execute a single worker. Thread-safe.
@@ -1768,22 +1884,31 @@ class Prover:
         Returns dict with keys: result (str), cost, duration_ms, raw, error.
         """
         description = task.get("description", "")
-        resolved_refs = self.repo.resolve_wikilinks(description)
+        resolved_refs, missing_refs = self.repo.resolve_refs(description)
+        if missing_refs:
+            logger.warning("[%s] task references missing repo items: %s",
+                           worker_id, ", ".join(missing_refs))
         prompt = prompts.format_worker_prompt(description, resolved_refs)
         use_vllm_tools = self.lean_worker_tools and getattr(self.worker_llm, 'vllm', False)
         use_mistral_tools = self.lean_worker_tools and getattr(self.worker_llm, 'mistral', False)
         use_mcp_tools = self.lean_worker_tools and getattr(self.worker_llm, 'mcp_config', None)
         use_tools = use_vllm_tools or use_mistral_tools or use_mcp_tools
-        system_prompt = prompts.worker_system_prompt(lean_worker_tools=use_tools)
+        system_prompt = prompts.worker_system_prompt(lean_worker_tools=use_tools,
+                                                     research=self.research)
 
         if use_vllm_tools or use_mistral_tools:
-            return self._run_worker_multi_turn(
+            resp = self._run_worker_multi_turn(
                 prompt, system_prompt, worker_id, archive_path,
             )
-        return self._run_worker_single_turn(
-            prompt, system_prompt, worker_id, archive_path,
-            use_mcp_tools=bool(use_mcp_tools),
-        )
+        else:
+            resp = self._run_worker_single_turn(
+                prompt, system_prompt, worker_id, archive_path,
+                use_mcp_tools=bool(use_mcp_tools),
+            )
+        # The reviewer must see exactly the material the worker saw.
+        resp["resolved_refs"] = resolved_refs
+        resp["missing_refs"] = missing_refs
+        return resp
 
     def _run_worker_single_turn(self, prompt: str, system_prompt: str,
                                 worker_id: str, archive_path: Path | None,
@@ -1821,6 +1946,8 @@ class Prover:
                 # Phase 2 if truncated or soft-interrupted
                 if resp.get("finish_reason") in ("length", "max_tokens", "soft_interrupted"):
                     reason = resp["finish_reason"]
+                    incomplete = ("interrupted by the user" if reason == "soft_interrupted"
+                                  else "it hit the output-token limit")
                     logger.info("[%s] %s - Phase 2", worker_id, reason)
                     if reason == "soft_interrupted":
                         self.worker_llm.clear_soft_interrupt()
@@ -1876,6 +2003,7 @@ class Prover:
                         "duration_ms": resp["duration_ms"] + resp2["duration_ms"],
                         "raw": resp2["raw"],
                         "finish_reason": resp2.get("finish_reason", "stop"),
+                        "incomplete": incomplete,
                     }
 
                 resp["error"] = ""
@@ -1917,6 +2045,7 @@ class Prover:
             {"role": "user", "content": prompt},
         ]
         total_cost = 0.0
+        incomplete = ""
         total_duration = 0
         call_idx = 0
         conversation_id = None  # Mistral stateful conversation
@@ -2090,6 +2219,8 @@ class Prover:
 
                 if finish in ("length", "soft_interrupted"):
                     # Phase 2: force output, no tools
+                    incomplete = ("interrupted by the user" if finish == "soft_interrupted"
+                                  else "it hit the output-token limit")
                     if finish == "soft_interrupted":
                         self.worker_llm.clear_soft_interrupt()
                     logger.info("[%s] %s - Phase 2", worker_id, finish)
@@ -2132,6 +2263,7 @@ class Prover:
                 "raw": resp["raw"],
                 "finish_reason": resp.get("finish_reason", "stop"),
                 "error": "",
+                "incomplete": incomplete,
             }
         except Interrupted:
             self.tui.stream_end(tab=worker_id)
@@ -2154,9 +2286,11 @@ class Prover:
     def _run_verifiers(self, tasks: list[dict], worker_resps: list[dict | None],
                        workers_dir: Path) -> dict[int, dict]:
         """Run independent verifiers for all non-interrupted workers. Returns {worker_idx: resp}."""
+        # Operational failures (timeouts, transport errors) are not sent for
+        # mathematical review: the "result" is just an error message.
         non_interrupted = [
             (i, t, w) for i, (t, w) in enumerate(zip(tasks, worker_resps))
-            if w and w.get("error") != "interrupted" and w.get("result")
+            if w and not w.get("error") and w.get("result")
         ]
         verifier_resps: dict[int, dict] = {}
         if not non_interrupted:
@@ -2184,9 +2318,16 @@ class Prover:
             for j, (i, task, wresp) in enumerate(non_interrupted):
                 desc = task.get("description", "")
                 archive = workers_dir / f"verifier_{i}_call.md"
+                cited, cited_missing = self.repo.resolve_refs(
+                    wresp["result"], exclude=Repo.find_slugs(desc),
+                )
                 future = pool.submit(
                     self._run_verifier, desc, wresp["result"],
                     verifier_ids[j], archive,
+                    referenced_materials=wresp.get("resolved_refs", ""),
+                    cited_materials=cited,
+                    missing_refs=list(wresp.get("missing_refs", [])) + cited_missing,
+                    incomplete=wresp.get("incomplete", ""),
                 )
                 vfutures[future] = (j, i)
 
@@ -2210,9 +2351,31 @@ class Prover:
         return verifier_resps
 
     def _run_verifier(self, task_desc: str, worker_output: str,
-                      verifier_id: str, archive_path: Path | None = None) -> dict:
-        """Run an independent verifier for a worker's output. Thread-safe."""
-        prompt = prompts.format_verifier_prompt(task_desc, worker_output)
+                      verifier_id: str, archive_path: Path | None = None,
+                      *, referenced_materials: str = "",
+                      cited_materials: str = "",
+                      missing_refs=(), incomplete: str = "") -> dict:
+        """Run an independent verifier for a worker's output. Thread-safe.
+
+        The reviewer receives the same referenced materials the worker got,
+        plus any repo items the worker cited, so it never has to judge an
+        argument whose sources were withheld from it.
+        """
+        incomplete_note = ""
+        if incomplete:
+            incomplete_note = (
+                f"The worker's output stopped early ({incomplete}) and the worker "
+                "was then asked to write its final answer, so it may be incomplete. "
+                "Judge what is present; report missing parts under ASSIGNMENT "
+                "OUTCOME, not as mathematical errors."
+            )
+        prompt = prompts.format_verifier_prompt(
+            task_desc, worker_output,
+            referenced_materials=referenced_materials,
+            cited_materials=cited_materials,
+            missing_refs=missing_refs,
+            incomplete_note=incomplete_note,
+        )
         system_prompt = prompts.verifier_system_prompt()
 
         while True:
@@ -2241,14 +2404,7 @@ class Prover:
                             {"role": "system", "content": system_prompt},
                             {"role": "user", "content": prompt},
                             {"role": "assistant", "content": resp["result"] or ""},
-                            {"role": "user", "content": (
-                                "Your verification was cut off. Based on your analysis, "
-                                "provide your final verdict now.\n\n"
-                                "Respond with ONLY one of:\n"
-                                "VERDICT: CORRECT\n"
-                                "VERDICT: CRITICALLY FLAWED - <brief reason>\n"
-                                "VERDICT: NEEDS MINOR FIXES - <brief reason>"
-                            )},
+                            {"role": "user", "content": prompts.format_verifier_force_verdict()},
                         ]
                         resp2 = self.worker_llm.chat(
                             messages=messages,
@@ -2262,14 +2418,9 @@ class Prover:
                     else:
                         phase2_prompt = (
                             f"{prompt}\n\n---\n\n"
-                            f"Your previous verification was cut off. Based on your analysis so far, "
-                            f"provide your final verdict now.\n\n"
                             f"Previous output (last 2000 chars):\n"
                             f"```\n{resp['result'][-2000:]}\n```\n\n"
-                            f"Respond with ONLY one of:\n"
-                            f"VERDICT: CORRECT\n"
-                            f"VERDICT: CRITICALLY FLAWED - <brief reason>\n"
-                            f"VERDICT: NEEDS MINOR FIXES - <brief reason>"
+                            f"{prompts.format_verifier_force_verdict()}"
                         )
                         resp2 = self.worker_llm.call(
                             prompt=phase2_prompt,
@@ -2531,11 +2682,39 @@ class Prover:
 
         (step_dir / "meta.toml").write_text("\n".join(lines) + "\n")
 
+    def _bounded_materials(self, text: str, llm) -> tuple[str, list[str]]:
+        """Full text of the repo items *text* links to, within a context budget.
+
+        Returns (materials, unavailable): items that are missing from the repo
+        or that would overflow roughly half of *llm*'s context are listed in
+        *unavailable* instead of being silently dropped.
+        """
+        max_chars = int(getattr(llm, "context_length", 200_000) * 4 * 0.5)
+        parts: list[str] = []
+        unavailable: list[str] = []
+        used = 0
+        for slug in dict.fromkeys(re.findall(r'\[\[([a-z0-9_/.-]+)\]\]', text)):
+            content = self.repo.read_item(slug)
+            if not content:
+                unavailable.append(slug)
+                continue
+            block = f"## [[{slug}]]\n\n{content}"
+            if used + len(block) > max_chars:
+                unavailable.append(slug)
+                continue
+            parts.append(block)
+            used += len(block)
+        return "\n\n".join(parts), unavailable
+
     def _write_discussion(self):
         logger.info("Writing discussion")
         has_proof_md = (self.work_dir / "PROOF.md").exists()
         has_proof_lean = (self.work_dir / "PROOF.lean").exists()
         repo_index = self.repo.list_summaries()
+        claim_materials = ""
+        if self.research:
+            # The synthesis must work from exact claim text, not one-line summaries.
+            claim_materials, _ = self._bounded_materials(self.whiteboard, self.planner_llm)
         prompt = prompts.format_discussion_prompt(
             theorem=self.theorem_text,
             whiteboard=self.whiteboard,
@@ -2545,19 +2724,20 @@ class Prover:
             proof=self.proof_text,
             has_proof_md=has_proof_md,
             has_proof_lean=has_proof_lean,
+            claim_materials=claim_materials,
+            research=self.research,
         )
         self.tui.stream_start("writing discussion", tab="planner")
         try:
             resp = self.planner_llm.call(
                 prompt=prompt,
-                system_prompt=prompts.discussion_system_prompt(),
+                system_prompt=prompts.discussion_system_prompt(research=self.research),
                 label="discussion",
                 stream_callback=self._stream_cb("planner"),
                 archive_path=self.work_dir / "discussion_call.md",
             )
             self.tui.stream_end(tab="planner")
-            (self.work_dir / "DISCUSSION.md").write_text(resp["result"])
-            self.tui.log(f"  {self.work_dir / 'DISCUSSION.md'}", dim=True)
+            draft = resp["result"]
         except (Interrupted, RuntimeError) as e:
             self.tui.stream_end(tab="planner")
             if not isinstance(e, Interrupted):
@@ -2567,6 +2747,77 @@ class Prover:
                 f"## Final Whiteboard\n\n{self.whiteboard}\n"
             )
             self.tui.log(f"  {self.work_dir / 'DISCUSSION.md'}", dim=True)
+            return
+
+        final = draft
+        if self.verifier:
+            final = self._review_discussion(draft)
+        (self.work_dir / "DISCUSSION.md").write_text(final)
+        self.tui.log(f"  {self.work_dir / 'DISCUSSION.md'}", dim=True)
+
+    def _review_discussion(self, draft: str) -> str:
+        """Check the discussion against the records it cites; fix it once if needed.
+
+        Writes DISCUSSION_REVIEW.md (and DISCUSSION_DRAFT.md when revised) and
+        returns the text for DISCUSSION.md, headed by a note saying whether it
+        was reviewed, revised, or left unreviewed.
+        """
+        materials, unavailable = self._bounded_materials(draft, self.worker_llm)
+        review_prompt = prompts.format_discussion_review_prompt(
+            self.theorem_text, self.whiteboard, draft, materials, unavailable,
+        )
+        self.tui.stream_start("reviewing discussion", tab="planner")
+        try:
+            rresp = self.worker_llm.call(
+                prompt=review_prompt,
+                system_prompt=prompts.discussion_review_system_prompt(),
+                label="discussion_review",
+                stream_callback=self._stream_cb("planner"),
+                archive_path=self.work_dir / "discussion_review_call.md",
+            )
+            self.tui.stream_end(tab="planner")
+            rresp = _use_thinking_as_result(rresp)
+        except (Interrupted, RuntimeError) as e:
+            self.tui.stream_end(tab="planner")
+            logger.warning("Discussion review failed: %s", e)
+            return ("> **Unreviewed.** The review of this discussion did not complete; "
+                    "check its claims against the cited repo items.\n\n" + draft)
+        review = rresp.get("result", "") or ""
+        (self.work_dir / "DISCUSSION_REVIEW.md").write_text(review)
+        verdict = prompts.parse_discussion_verdict(review)
+        logger.info("Discussion review verdict: %s", verdict or "(none)")
+
+        if verdict == "ACCEPTED":
+            return ("> Reviewed against the cited repo items; no scope or quantifier "
+                    "errors found (see DISCUSSION_REVIEW.md). Informal review only, "
+                    "not formal verification.\n\n" + draft)
+        if verdict != "NEEDS CORRECTION":
+            return ("> **Unreviewed.** The review of this discussion produced no verdict "
+                    "(see DISCUSSION_REVIEW.md).\n\n" + draft)
+
+        (self.work_dir / "DISCUSSION_DRAFT.md").write_text(draft)
+        self.tui.stream_start("revising discussion", tab="planner")
+        try:
+            vresp = self.planner_llm.call(
+                prompt=prompts.format_discussion_revision_prompt(draft, review),
+                system_prompt=prompts.discussion_system_prompt(research=self.research),
+                label="discussion_revision",
+                stream_callback=self._stream_cb("planner"),
+                archive_path=self.work_dir / "discussion_revision_call.md",
+            )
+            self.tui.stream_end(tab="planner")
+            revised = _use_thinking_as_result(vresp).get("result", "") or ""
+        except (Interrupted, RuntimeError) as e:
+            self.tui.stream_end(tab="planner")
+            logger.warning("Discussion revision failed: %s", e)
+            revised = ""
+        if not revised.strip():
+            return ("> **Review found problems that were not fixed** (see "
+                    "DISCUSSION_REVIEW.md). Treat the flagged assertions as "
+                    "unsupported.\n\n" + draft)
+        return ("> Revised to fix problems found by a review (see DISCUSSION_REVIEW.md; "
+                "the unrevised text is in DISCUSSION_DRAFT.md). The revision itself was "
+                "not re-reviewed.\n\n" + revised)
 
     @property
     def is_finished(self) -> bool:

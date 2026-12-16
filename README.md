@@ -116,7 +116,8 @@ openprover --theorem examples/addition.md \
 | `--conclude-after` | `0.99` | Fraction of budget that triggers conclusion phase (0.9-1.0) |
 | `--autonomous` | off | Run without human confirmation |
 | `-P, --max-workers` | `1` | Max parallel workers per step |
-| `--verifier` / `--no-verifier` | on | Run LLM verifier after each worker |
+| `--verifier` / `--no-verifier` | on | Run LLM reviewer after each worker and on the final discussion |
+| `--research` / `--no-research` | off | Open-research prompts: the target may be unresolved, the planner may reason about strategy and writes precise task packets, results are kept as scoped claims, and `submit_proof` must pass a fresh review |
 | `--effort` | auto | Claude reasoning effort: `low`, `medium`, `high`, `max` (max for opus, high for others) |
 | `--isolation` / `--no-isolation` | on | Isolation disables web access; use `--no-isolation` to enable `literature_search` |
 | `--history-budget` | auto | Char budget for planner history context |
@@ -245,7 +246,8 @@ runs/<slug>-<timestamp>/
   WHITEBOARD.md        - current whiteboard state
   PROOF.md             - final proof (if found)
   PROOF.lean           - formal Lean proof (if lean mode)
-  DISCUSSION.md        - post-session analysis
+  DISCUSSION.md        - post-session analysis (headed by its review status)
+  DISCUSSION_REVIEW.md - review of the discussion against the cited repo items
   run_config.toml      - saved configuration (for resume)
   repo/                - repository items (lemmas, observations, etc.)
   steps/step_NNN/      - per-step planner decisions and worker results

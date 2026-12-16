@@ -34,7 +34,7 @@ def _save_run_config(work_dir: Path, *, planner_model: str, worker_model: str,
                      lean_project_dir: Path | None, lean_items: bool,
                      lean_worker_tools: bool, provider_url: str,
                      answer_reserve: int, history_budget: int,
-                     verifier: bool):
+                     verifier: bool, research: bool = False):
     """Save run configuration so it can be restored on resume."""
     lines = [
         f'version = "{__version__}"',
@@ -54,6 +54,7 @@ def _save_run_config(work_dir: Path, *, planner_model: str, worker_model: str,
         f'answer_reserve = {answer_reserve}',
         f'history_budget = {history_budget}',
         f'verifier = {str(verifier).lower()}',
+        f'research = {str(research).lower()}',
     ]
     (work_dir / RUN_CONFIG_FILE).write_text("\n".join(lines) + "\n")
 
@@ -249,6 +250,11 @@ def _cmd_prove():
     parser.add_argument("-P", "--max-workers", type=int, default=1, help="Max parallel workers per spawn step (default: 1)")
     parser.add_argument("--verifier", action=argparse.BooleanOptionalAction, default=True,
                         help="Run LLM verifier after each worker (default: enabled)")
+    parser.add_argument("--research", action=argparse.BooleanOptionalAction, default=False,
+                        help="Open-research prompts: the planner may reason about strategy, "
+                             "tasks are precise packets, the target may be unresolved, and "
+                             "submit_proof is gated on a fresh review (default: off, "
+                             "competition-style prompts)")
     parser.add_argument("--answer-reserve", type=int, default=4096, metavar="TOKENS", help="Tokens reserved for answer after thinking (default: 4096)")
     parser.add_argument("--history-budget", type=int, default=0, metavar="CHARS", help="Char budget for planner history (default: auto from model context)")
     parser.add_argument("--effort", choices=["low", "medium", "high", "max"], default=None,
@@ -364,6 +370,8 @@ def _cmd_prove():
                 args.history_budget = saved.get("history_budget", args.history_budget)
             if not _cli_flag_given("--verifier", "--no-verifier"):
                 args.verifier = saved.get("verifier", args.verifier)
+            if not _cli_flag_given("--research", "--no-research"):
+                args.research = saved.get("research", args.research)
 
     # Lean flag validation (for fresh starts with explicit flags)
     if not resuming:
@@ -526,6 +534,7 @@ def _cmd_prove():
             answer_reserve=args.answer_reserve,
             history_budget=args.history_budget,
             verifier=args.verifier,
+            research=args.research,
         )
 
     prover = Prover(
@@ -551,6 +560,7 @@ def _cmd_prove():
         on_budget_out=args.on_budget_out,
         on_rate_limited=args.on_rate_limited,
         verifier=args.verifier,
+        research=args.research,
     )
 
     # Clear the early status line before TUI takes over

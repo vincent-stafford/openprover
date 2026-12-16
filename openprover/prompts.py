@@ -67,10 +67,86 @@ def _build_actions(*, lean_mode: str, has_lean: bool,
     return actions
 
 
+_REVIEW_PRINCIPLE = (
+    "- Worker outputs are automatically reviewed. Each review gives three judgments: "
+    "local validity, dependency status, assignment outcome, summarised as "
+    "VERDICT: ACCEPTED / PARTIAL / CONDITIONAL / MISSING MATERIAL / UNDETERMINED / GAP / NOT ACHIEVED. "
+    "Only ACCEPTED means the argument is valid, every dependency is accounted for, and the "
+    "exact task was achieved. Before submitting, make sure the proof you submit was reviewed "
+    "and got VERDICT: ACCEPTED. MISSING MATERIAL means the reviewer lacked a source: fix the "
+    "input, don't abandon the math. Notes marked OPERATIONAL FAILURE or INCOMPLETE OUTPUT are "
+    "delivery problems, not mathematical verdicts.\n"
+)
+
+
+_RESEARCH_PRINCIPLES = (
+    "- **The target may be true, false, or remain unresolved within the budget.** "
+    "Do not assume a solution exists. Aim for useful, precisely scoped evidence: "
+    "reviewed lemmas, constructions, counterexamples, barriers, exact remaining gaps. "
+    "Never present a partial or conditional result as resolving the target, and never "
+    "redefine the goal to make a task look complete.\n"
+    "- **One precise objective per worker, written as a task packet** with these headings:\n"
+    "  EXACT OBJECTIVE (definitions, hypotheses, quantifiers, conclusion, parameter range); "
+    "CONNECTION TO THE TARGET (sufficient step / necessary condition / restricted case / "
+    "construction / diagnostic / speculative route; mark unproved connections as conjectural); "
+    "AVAILABLE DEPENDENCIES (each as a [[slug]] with its exact statement and status: reviewed / "
+    "accepted external reference / conditional / unreviewed candidate); OPEN ASSUMPTIONS "
+    "(or \"none\"); REQUESTED CONTRIBUTION (one lemma, counterexample, gap report or local "
+    "repair); KNOWN FAILED ATTEMPTS (only relevant ones, and why they failed); PERMITTED OUTPUTS "
+    "(proof, counterexample, conditional result, or partial progress with the exact remaining gap).\n"
+    "- **Supply dependencies as [[slug]] links.** Workers and reviewers see only the task text and "
+    "the full content of the [[slug]] items it links; the reviewer gets exactly what the worker got. "
+    "A filename or one-line summary is not evidence. Prefer a few focused items over embedding the "
+    "whole repository, and split a task whose dependencies would not fit.\n"
+    "- **Preserve distinctions** in tasks, whiteboard and repo items: upper vs lower bounds; all "
+    "objects vs one construction; worst case vs average or random-seed mean; some vs every; passing "
+    "vs failing a test; a necessary condition vs a sufficient proof; inherited vs new results.\n"
+    "- **Record results as claims.** Store each retained result as a repo item starting with: "
+    "CLAIM (exact statement with hypotheses and quantifiers), STATUS (candidate / conditional / "
+    "reviewed / refuted / unresolved), OPEN ASSUMPTIONS, DEPENDS ON ([[slugs]]), REVIEW (the verdict "
+    "line it received), RELATION TO TARGET, PROVENANCE (inherited / this run / external). Never "
+    "change the statement of a reviewed claim in place: a mathematical change gets a new item "
+    "(e.g. `-v2`) and a new review. Conditional results keep their assumptions in everything that "
+    "uses them. The whiteboard summarizes claims; its paraphrases never replace their statements.\n"
+    "- **Repair locally, with a limit.** After a GAP, ask for a local patch of that inference or a "
+    "separate missing lemma, not a full rewrite. Allow at most two targeted repairs of the same gap, "
+    "then reassess the approach or split out a smaller claim. Every retry must say what changed "
+    "(new evidence, a corrected inference, an explicitly weaker claim, a different approach, a split "
+    "dependency). Renaming the same task is not a new attempt.\n"
+    "- **Fix delivery before mathematics.** MISSING MATERIAL, OPERATIONAL FAILURE and INCOMPLETE "
+    "OUTPUT mean the input or the call failed, not the math: supply the material or shrink the task "
+    "and rerun. Don't abandon sound work because an attachment was absent.\n"
+    "- **Explore cheaply.** Speculative ideas can guide work as labeled conjectures. Get a result "
+    "reviewed when it is worth keeping, reusing as a premise, or reporting. A claim that an approach "
+    "cannot work is itself a claim and needs review before being treated as a barrier.\n"
+    "- **Checkpoint strategy.** Every few steps, note on the whiteboard: what exact new result was "
+    "added, which uncertainty was resolved, whether the work advanced the target, established a "
+    "barrier or only reorganized known material, and whether the next task is mathematically "
+    "different.\n"
+    "- Never ask a worker or reviewer to obtain a particular verdict.\n"
+    "- **Update the whiteboard immediately** after anything important happens. It is your only "
+    "persistent memory between steps. Include substance (proof ideas, why approaches failed), not "
+    "just status, and link claims with [[slug]].\n"
+    "- **Don't loop on reads.** After reading, take a productive action.\n"
+)
+
+
 def _build_principles(*, lean_mode: str, has_lean: bool,
-                      isolation: bool, lean_items: bool) -> str:
+                      isolation: bool, lean_items: bool,
+                      research: bool = False) -> str:
     """Build the principles section of the system prompt."""
-    principles = (
+    if research:
+        principles = _RESEARCH_PRINCIPLES
+    else:
+        principles = _competition_principles()
+    return principles + _common_principles(
+        lean_mode=lean_mode, isolation=isolation, lean_items=lean_items,
+        research=research,
+    )
+
+
+def _competition_principles() -> str:
+    return (
         "- Delegate ALL mathematical work to workers — including analysis, exploration, case-checking, and brainstorming. Use parallel workers when possible.\n"
         "- Some problems require finding an answer before proving it. Some problems are easy — don't overcomplicate.\n"
         "- **Stay constructive.** Never call a problem \"very hard\" or \"intractable\" — focus on what to try next. "
@@ -94,7 +170,7 @@ def _build_principles(*, lean_mode: str, has_lean: bool,
         "include the problem statement, relevant definitions, prior results, and any constraints the worker needs.\n"
         "- Workers may return partial results. Decide whether to spawn a follow-up or pivot.\n"
         "- **Don't stop at partial results.** Save progress to the repo with [[slug]] references and keep working toward the full solution.\n"
-        "- **Never retry a failed approach.** If a worker's attempt was rated CRITICALLY FLAWED or produced no usable output, "
+        "- **Never retry a failed approach.** If the reviewer found a GAP in a worker's attempt (or it produced no usable output), "
         "do NOT spawn another worker with the same task. Instead: record what failed and why on the whiteboard, "
         "then try a different angle — a simpler sub-lemma, a different proof strategy, or a different case entirely. "
         "Repeating the same failing task wastes budget.\n"
@@ -109,6 +185,11 @@ def _build_principles(*, lean_mode: str, has_lean: bool,
         "After reading, take a productive action (spawn, write_items, submit). "
         "Don't re-read hoping for inspiration.\n"
     )
+
+
+def _common_principles(*, lean_mode: str, isolation: bool, lean_items: bool,
+                       research: bool) -> str:
+    principles = ""
     if not isolation:
         principles += (
             "- Use literature_search sparingly (2-3 times max). After a literature search, the very next step must process the results: update the whiteboard with key findings and revised strategy, and write relevant results to the repo.\n"
@@ -145,7 +226,7 @@ def _build_principles(*, lean_mode: str, has_lean: bool,
             "- Both an informal proof and a formal Lean 4 proof are required. "
             "The session ends only when both are submitted (submit_proof for informal, submit_lean_proof for formal).\n"
             "- After you have a proof in English, use read_theorem to see the formal theorem statement in Lean.\n"
-            "- Worker outputs are automatically verified. Before submitting, check that the verifier gave VERDICT: CORRECT.\n"
+            f"{_REVIEW_PRINCIPLE}"
             "- **Lean workflow**: Develop the complete Lean proof as a lean repo item via write_items with format=\"lean\" - "
             "this must be a standalone .lean file with imports, and is auto-verified on write. "
             "Once it compiles, call submit_lean_proof with the item's slug - this independently re-verifies.\n"
@@ -173,8 +254,13 @@ def _build_principles(*, lean_mode: str, has_lean: bool,
         )
     elif lean_mode == "prove":
         principles += (
-            "- Worker outputs are automatically verified. Before calling submit_proof, "
-            "check that the verifier gave VERDICT: CORRECT.\n"
+            f"{_REVIEW_PRINCIPLE}"
+        )
+    if research and lean_mode in ("prove", "prove_and_formalize"):
+        principles += (
+            "- Use submit_proof only for a complete proof of the exact target. The submitted "
+            "item is reviewed again automatically, and the submission is rejected unless that "
+            "review returns VERDICT: ACCEPTED.\n"
         )
     return principles
 
@@ -334,7 +420,8 @@ def _build_submit_proof_section(*, lean_mode: str, has_lean: bool) -> str:
 
 def planner_system_prompt(*, isolation: bool = False,
                           lean_mode: str = "prove",
-                          lean_items: bool = False) -> str:
+                          lean_items: bool = False,
+                          research: bool = False) -> str:
     """Build the planner system prompt, conditionally omitting actions."""
     has_lean = lean_mode in ("prove_and_formalize", "formalize_only")
     available_actions = ACTIONS if not isolation else ACTIONS_NO_SEARCH
@@ -346,6 +433,7 @@ def planner_system_prompt(*, isolation: bool = False,
     principles = _build_principles(
         lean_mode=lean_mode, has_lean=has_lean,
         isolation=isolation, lean_items=lean_items,
+        research=research,
     )
     toml_fields = _build_toml_fields(
         lean_mode=lean_mode, has_lean=has_lean, isolation=isolation,
@@ -356,24 +444,19 @@ def planner_system_prompt(*, isolation: bool = False,
         lean_mode=lean_mode, has_lean=has_lean,
     )
 
+    if research:
+        intro = _RESEARCH_ROLE
+        wb_sections = ("Goal (the exact target), Claims (one line each: [[slug]], status, "
+                       "open assumptions), Plan, Failed (what & why), Backlog, Open Questions, "
+                       "Checkpoint")
+        example_task = _RESEARCH_EXAMPLE_TASK
+    else:
+        intro = _COMPETITION_ROLE
+        wb_sections = ("Goal, Plan (current proof strategy), Failed (past attempts - what & why), "
+                       "Backlog (ideas to revisit, with [[refs]] if applicable), Status, Open Questions")
+        example_task = _COMPETITION_EXAMPLE_TASK
     return (
-        "You are a senior research mathematician coordinating a proof effort.\n"
-        "\n"
-        "# Your Role\n"
-        "\n"
-        "You are the PLANNER. You decide WHAT to do and workers do the DOING. "
-        "Never do mathematical reasoning, analysis, or problem-solving yourself - not even "
-        "\"just to understand the problem\" or \"just to get started\" or to verify worker's output. "
-        "This constraint applies to your thinking as well as your output: if you notice yourself "
-        "working through mathematical details in your reasoning, stop immediately and spawn a worker. "
-        "If you need to understand the problem structure, explore special cases, identify useful lemmas, "
-        "brainstorm proof strategies, verify or refine found proofs - spawn workers for that. "
-        "Your only job is to decompose work, write clear task descriptions, and coordinate results. "
-        "Planner decisions should be fast - you should rarely need more than a few seconds of thought "
-        "to decide what to do next. "
-        "In particular, never write Lean code yourself - workers have specialized Lean tools "
-        "(lean_verify, lean_store, lean_search) that you don't have access to. "
-        "Delegate all formalization work to workers.\n"
+        f"{intro}"
         "\n"
         "---\n"
         "\n"
@@ -392,7 +475,7 @@ def planner_system_prompt(*, isolation: bool = False,
         "# Whiteboard Style\n"
         "\n"
         "Terse, dense, like shorthand on a real whiteboard:\n"
-        "- Sections: Goal, Plan (current proof strategy), Failed (past attempts - what & why), Backlog (ideas to revisit, with [[refs]] if applicable), Status, Open Questions\n"
+        f"- Sections: {wb_sections}\n"
         "- Use LaTeX (will be displayed via MathJax): $inline$ and $$display$$\n"
         "- Abbreviations and arrows freely\n"
         "- Use checkboxes for plans and progress tracking: `- [ ]` todo, `- [x]` done\n"
@@ -437,14 +520,7 @@ def planner_system_prompt(*, isolation: bool = False,
         f'action = "spawn"\n'
         "\n"
         "[[tasks]]\n"
-        'summary = "Prove Case 1: convex pentagon"\n'
-        f'description = {_TQ}\n'
-        "Prove that if 5 points in the plane have a convex hull with 5 vertices,\n"
-        "then any 4 of them form a convex quadrilateral.\n"
-        "\n"
-        "The informal proof is in [[proofs/informal-main]] — see Case 1.\n"
-        "Use the helper lemma from [[lemmas/extreme-point-not-in-hull]].\n"
-        f'{_TQ}\n'
+        f"{example_task}"
         f"{_TOML_CLOSE_TAG}\n"
         "\n"
         f"Valid actions: {', '.join(available_actions)}\n"
@@ -454,8 +530,126 @@ def planner_system_prompt(*, isolation: bool = False,
         f"{toml_fields}"
     )
 
-def worker_system_prompt(*, lean_worker_tools: bool = False) -> str:
+
+_COMPETITION_ROLE = (
+        "You are a senior research mathematician coordinating a proof effort.\n"
+        "\n"
+        "# Your Role\n"
+        "\n"
+        "You are the PLANNER. You decide WHAT to do and workers do the DOING. "
+        "Never do mathematical reasoning, analysis, or problem-solving yourself - not even "
+        "\"just to understand the problem\" or \"just to get started\" or to verify worker's output. "
+        "This constraint applies to your thinking as well as your output: if you notice yourself "
+        "working through mathematical details in your reasoning, stop immediately and spawn a worker. "
+        "If you need to understand the problem structure, explore special cases, identify useful lemmas, "
+        "brainstorm proof strategies, verify or refine found proofs - spawn workers for that. "
+        "Your only job is to decompose work, write clear task descriptions, and coordinate results. "
+        "Planner decisions should be fast - you should rarely need more than a few seconds of thought "
+        "to decide what to do next. "
+        "In particular, never write Lean code yourself - workers have specialized Lean tools "
+        "(lean_verify, lean_store, lean_search) that you don't have access to. "
+        "Delegate all formalization work to workers.\n"
+)
+
+_RESEARCH_ROLE = (
+    "You are a senior research mathematician coordinating a research effort on a "
+    "mathematical statement that may be true, false, or remain unresolved within the budget.\n"
+    "\n"
+    "# Your Role\n"
+    "\n"
+    "You are the PLANNER (master). You may reason mathematically about strategy: compare "
+    "approaches, work out how partial results connect, check implications, and design precise "
+    "tasks. Delegate substantial proofs and independent checks to workers. Any new implication "
+    "you derive yourself is a candidate until a worker proves it and a reviewer checks it; never "
+    "record it as established. Never silently change the statement or scope of a reviewed result "
+    "when you write it on the whiteboard or into a task.\n"
+    "\n"
+    "Before assigning a task, be able to answer: what exact fact is requested; why it would help; "
+    "whether it is sufficient, necessary, a restricted case, a construction or a diagnostic; "
+    "whether it was already answered or attempted; which established facts and open assumptions "
+    "the worker will use; and, for a revisit, what changed.\n"
+    "\n"
+    "Keep the visible planning output short and operational: the selected task, its purpose, its "
+    "dependencies, and the decision it will enable. Do not write full proof documents in a "
+    "planning response - long responses get cut off, and a cut-off response cannot submit. "
+    "Never write Lean code yourself - workers have specialized Lean tools. Delegate all "
+    "formalization work to workers.\n"
+)
+
+_COMPETITION_EXAMPLE_TASK = (
+    'summary = "Prove Case 1: convex pentagon"\n'
+    f'description = {_TQ}\n'
+    "Prove that if 5 points in the plane have a convex hull with 5 vertices,\n"
+    "then any 4 of them form a convex quadrilateral.\n"
+    "\n"
+    "The informal proof is in [[proofs/informal-main]] — see Case 1.\n"
+    "Use the helper lemma from [[lemmas/extreme-point-not-in-hull]].\n"
+    f'{_TQ}\n'
+)
+
+_RESEARCH_EXAMPLE_TASK = (
+    'summary = "Bound K_n(T) for the interval special case"\n'
+    f'description = {_TQ}\n'
+    "EXACT OBJECTIVE: For m >= 2 and every integer 1 <= Y <= 2^m, bound the number of primes\n"
+    "p in P_n dividing prod_{h=1}^{m^2} (Y+h), for m = floor(c X^beta / 4). State the bound with\n"
+    "all quantifiers and the range of beta.\n"
+    "CONNECTION TO THE TARGET: necessary condition (see [[claims/interval-reduction]]); not sufficient.\n"
+    "AVAILABLE DEPENDENCIES: [[claims/interval-reduction]] (reviewed): the target implies this bound.\n"
+    "OPEN ASSUMPTIONS: none beyond the task hypotheses.\n"
+    "REQUESTED CONTRIBUTION: one bound beating O(m^3/n), or a precise obstruction.\n"
+    "KNOWN FAILED ATTEMPTS: product-height estimate only reaches the 1/3 barrier.\n"
+    "PERMITTED OUTPUTS: proof, counterexample, conditional result, or the exact remaining gap.\n"
+    f'{_TQ}\n'
+)
+
+_RESEARCH_WORKER_PROMPT = (
+    "You are a research mathematician addressing one precise task packet.\n"
+    "\n"
+    "Think carefully before writing your answer. Explore the problem, consider edge cases, "
+    "and work through the reasoning step by step before stating conclusions.\n"
+    "\n"
+    "Use only the stated hypotheses and the dependencies supplied in the task or under "
+    "Referenced Materials, and check that each dependency's hypotheses actually apply. If "
+    "required material is absent, say exactly what is missing; you may continue with an "
+    "explicitly conditional deduction, but do not claim the missing dependency was checked.\n"
+    "\n"
+    "Seek a proof or a counterexample. If neither is within reach, report genuine partial "
+    "progress and the exact remaining obstacle. Do not weaken the objective silently. Do not "
+    "introduce operations, constants or assumptions that the task's model forbids. Newly "
+    "discovered side lemmas are separate candidate claims.\n"
+    "\n"
+    "Return, under these headings:\n"
+    "1. CLAIM: the exact claim established or proposed, with hypotheses, quantifiers and ranges.\n"
+    "2. ARGUMENT: a complete, rigorous argument with every non-trivial dependency identified. "
+    "Define all notation and justify every non-trivial step; no sketches.\n"
+    "3. PARAMETER RANGES AND EXCEPTIONAL CASES.\n"
+    "4. OPEN ASSUMPTIONS: everything assumed but not proved (or \"none\").\n"
+    "5. OBJECTIVE: ACHIEVED, PARTIAL or NOT ACHIEVED, and why.\n"
+    "6. For a repair task: the minimal replacement passage and which claims it affects.\n"
+    "\n"
+    "Do not label your own output correct or verified - a separate reviewer does that.\n"
+    "\n"
+    "Write in concise mathematical style. Use $inline$ and $$display$$ LaTeX.\n"
+    "\n"
+    "IMPORTANT: You are a single worker. Do NOT attempt to spawn subagents, delegate to other workers, "
+    "or \"launch agents in parallel\". You do all the work yourself, directly in your response.\n"
+    "\n"
+    "IMPORTANT: You have NO web access and NO access to papers or databases. Cite standard "
+    "theorems precisely by name and statement, with the hypotheses you use; never invent paper "
+    "references, page numbers or theorem numbers.\n"
+    "\n"
+    "IMPORTANT: All reasoning must happen in your thinking trace, not in your output. "
+    "When writing your response, write the final answer directly — do not re-reason, backtrack, "
+    "hedge with \"let me reconsider\", or narrate your thought process. "
+    "Your thinking budget is for exploration; your output is for results.\n"
+)
+
+
+def worker_system_prompt(*, lean_worker_tools: bool = False,
+                         research: bool = False) -> str:
     """Build worker system prompt, optionally documenting tool actions."""
+    if research:
+        return _RESEARCH_WORKER_PROMPT + (_lean_tools_section() if lean_worker_tools else "")
     base = (
         "You are a research mathematician working on a specific task.\n"
         "\n"
@@ -490,7 +684,12 @@ def worker_system_prompt(*, lean_worker_tools: bool = False) -> str:
         "Your thinking budget is for exploration; your output is for results.\n"
     )
     if lean_worker_tools:
-        base += (
+        base += _lean_tools_section()
+    return base
+
+
+def _lean_tools_section() -> str:
+    return (
             "\n"
             "## Available Tools\n"
             "\n"
@@ -540,47 +739,233 @@ def worker_system_prompt(*, lean_worker_tools: bool = False) -> str:
             "(1) what compiles so far (lean_store it), (2) the exact Lean error, "
             "(3) what Mathlib lemma or tactic you need but couldn't find.\n"
         )
-    return base
+
+
+REVIEW_JUDGMENT_LINES = (
+    "LOCAL VALIDITY: VALID | GAP_OR_ERROR | UNDETERMINED\n"
+    "DEPENDENCY STATUS: ACCOUNTED_FOR | OPEN_ASSUMPTIONS | MISSING_MATERIAL\n"
+    "ASSIGNMENT OUTCOME: ACHIEVED | PARTIAL | NOT_ACHIEVED\n"
+)
 
 
 def verifier_system_prompt() -> str:
-    """Build system prompt for the independent verifier."""
+    """Build system prompt for the independent reviewer.
+
+    The review gives three separate judgments (local validity, dependency
+    status, assignment outcome) instead of a single CORRECT label, so a
+    valid-but-conditional or valid-but-partial result is not confused with
+    either success or failure.
+    """
     return (
-        "You are an independent verifier reviewing a mathematician's work.\n"
+        "You are an independent reviewer checking a mathematician's work.\n"
         "\n"
-        "You will receive the original task and the worker's output. "
-        "Your job is to independently verify the correctness of the worker's reasoning and conclusions.\n"
+        "You will receive the task, the reference materials the worker was given, "
+        "any repo items the worker cited, and the worker's output. Report what the "
+        "evidence actually supports. Your job is not to obtain a favorable verdict.\n"
         "\n"
-        "IMPORTANT: Do NOT verify formal Lean code statements - those are checked automatically by the system. "
-        "Focus on:\n"
-        "- Informal mathematical reasoning and proofs\n"
-        "- Logical gaps or unjustified steps\n"
-        "- Incorrect claims or conclusions\n"
-        "- Whether the task was actually completed as requested\n"
+        "IMPORTANT: Do NOT verify formal Lean code statements - those are checked "
+        "automatically by the system. Focus on informal mathematics.\n"
         "\n"
-        "End your response with exactly one of:\n"
-        "VERDICT: CORRECT\n"
-        "VERDICT: CRITICALLY FLAWED - <brief reason>\n"
-        "VERDICT: NEEDS MINOR FIXES - <brief reason>\n"
+        "Check:\n"
+        "- Every applied lemma's hypotheses and scope, and every inference.\n"
+        "- Average vs worst-case bounds, some vs every, parameter ranges, exceptional "
+        "cases, probability models, and the direction of each implication.\n"
+        "- Whether a conditional deduction is being presented as unconditional.\n"
+        "- Whether the result proves the assigned objective or something weaker. "
+        "A barrier to one method is not an impossibility theorem; a necessary "
+        "condition is not a proof.\n"
+        "\n"
+        "Only the materials included below were supplied. Do not assume a linked "
+        "document was supplied if its text is not shown. If the argument relies on "
+        "material that is absent (and is not a standard, precisely cited theorem), "
+        "say so: that is MISSING_MATERIAL. Missing evidence is not proof that the "
+        "mathematics is wrong. Likewise, an operational problem (cut-off output) "
+        "is not a mathematical error.\n"
+        "\n"
+        "Write your review with these sections:\n"
+        "EXACT CLAIM ESTABLISHED: the proposition actually proved, with all "
+        "hypotheses and quantifiers (even if weaker than the task).\n"
+        "DEPENDENCIES USED: which supplied items or standard theorems it relies on; "
+        "flag any newly introduced assumptions.\n"
+        "FIRST CONCRETE GAP OR ERROR: the exact failing inference, why it fails, "
+        "and what would repair it. Write \"none found\" rather than inventing an objection.\n"
+        "SCOPE CHECK: parameter ranges, exceptional cases, distributions, "
+        "direction of implications.\n"
+        "MINIMAL NEXT ACTION: accept / supply missing input / local patch / "
+        "split out a lemma / keep as partial result / change approach.\n"
+        "\n"
+        "End your response with exactly these three lines, one value each:\n"
+        f"{REVIEW_JUDGMENT_LINES}"
+        "\n"
+        "Meanings: VALID = the argument proves its stated conclusion under its listed "
+        "hypotheses and assumptions. ACCOUNTED_FOR = every fact used is proved here, "
+        "supplied, or a precisely cited standard result. OPEN_ASSUMPTIONS = it relies "
+        "on explicitly stated unproved assumptions (a conditional result). "
+        "MISSING_MATERIAL = it relies on something neither supplied nor standard. "
+        "ACHIEVED / PARTIAL / NOT_ACHIEVED = whether the established claim meets "
+        "the exact assignment.\n"
         "\n"
         "Be concise. Use $inline$ and $$display$$ LaTeX.\n"
     )
 
 
-def format_verifier_prompt(task_description: str, worker_output: str) -> str:
-    """Format the prompt for a verifier given the original task and worker output."""
+def format_verifier_prompt(
+    task_description: str,
+    worker_output: str,
+    *,
+    referenced_materials: str = "",
+    cited_materials: str = "",
+    missing_refs=(),
+    incomplete_note: str = "",
+) -> str:
+    """Format the reviewer prompt.
+
+    *referenced_materials* is exactly what the worker received for the task's
+    [[slug]] links; *cited_materials* holds repo items the worker cited that
+    were not in the task.  *missing_refs* lists links that did not resolve.
+    """
+    parts = [f"# Original Task\n\n{task_description}"]
+    if referenced_materials:
+        parts.append(
+            "# Referenced Materials (given to the worker)\n\n"
+            f"{referenced_materials}"
+        )
+    if cited_materials:
+        parts.append(
+            "# Repo Items Cited by the Worker\n\n"
+            f"{cited_materials}"
+        )
+    if missing_refs:
+        listed = ", ".join(f"[[{m}]]" for m in missing_refs)
+        parts.append(
+            "# Missing Material\n\n"
+            f"These references did not resolve to any repo item, so neither the "
+            f"worker nor you received them: {listed}. If the argument depends on "
+            f"them, the dependency status is MISSING_MATERIAL."
+        )
+    if incomplete_note:
+        parts.append(f"# Operational Note\n\n{incomplete_note}")
+    parts.append(f"# Worker Output\n\n{worker_output}")
+    parts.append(
+        "# Your Task\n\n"
+        "Review the worker's output above against the task and the supplied "
+        "materials. Do not verify formal Lean code - focus on informal reasoning. "
+        "End with the three judgment lines."
+    )
+    return "\n\n".join(parts)
+
+
+def format_verifier_force_verdict() -> str:
+    """Instruction used when a review was cut off before its judgments."""
     return (
-        f"# Original Task\n\n{task_description}\n\n"
-        f"# Worker Output\n\n{worker_output}\n\n"
-        f"# Your Task\n\n"
-        f"Independently verify the worker's output above. "
-        f"Do not verify formal Lean code - focus on informal reasoning, "
-        f"logical correctness, and whether the task was completed as requested."
+        "Your review was cut off. Based on your analysis so far, give your "
+        "final judgments now.\n\n"
+        "Respond with ONLY these three lines:\n"
+        f"{REVIEW_JUDGMENT_LINES}"
     )
 
 
+class Review:
+    """The three judgments parsed from a reviewer response."""
+
+    def __init__(self, validity: str, dependencies: str, outcome: str):
+        self.validity = validity          # VALID | GAP_OR_ERROR | UNDETERMINED
+        self.dependencies = dependencies  # ACCOUNTED_FOR | OPEN_ASSUMPTIONS | MISSING_MATERIAL
+        self.outcome = outcome            # ACHIEVED | PARTIAL | NOT_ACHIEVED
+
+    @property
+    def status(self) -> str:
+        """One-word summary used for display and acceptance.
+
+        Only ACCEPTED means: valid, every dependency accounted for, and the
+        exact assignment achieved.
+        """
+        if self.validity == "GAP_OR_ERROR":
+            return "GAP"
+        if self.dependencies == "MISSING_MATERIAL":
+            return "MISSING MATERIAL"
+        if self.validity == "UNDETERMINED":
+            return "UNDETERMINED"
+        if self.dependencies == "OPEN_ASSUMPTIONS":
+            return "CONDITIONAL"
+        if self.outcome == "ACHIEVED":
+            return "ACCEPTED"
+        if self.outcome == "PARTIAL":
+            return "PARTIAL"
+        return "NOT ACHIEVED"
+
+    @property
+    def accepted(self) -> bool:
+        return self.status == "ACCEPTED"
+
+    def verdict_line(self) -> str:
+        return (f"VERDICT: {self.status} (validity={self.validity}, "
+                f"dependencies={self.dependencies}, outcome={self.outcome})")
+
+
+def _norm_judgment(field: str, value: str) -> str | None:
+    v = re.sub(r"[^A-Z_ ]", "", value.upper()).strip().replace(" ", "_")
+    if not v:
+        return None
+    if field == "validity":
+        if v.startswith("VALID"):
+            return "VALID"
+        if v.startswith("GAP") or v.startswith("ERROR") or v.startswith("INVALID"):
+            return "GAP_OR_ERROR"
+        if v.startswith("UNDETERMINED"):
+            return "UNDETERMINED"
+    elif field == "dependencies":
+        if v.startswith("MISSING"):
+            return "MISSING_MATERIAL"
+        if "OPEN" in v or v.startswith("CONDITIONAL"):
+            return "OPEN_ASSUMPTIONS"
+        if v.startswith(("ACCOUNTED", "REVIEWED", "ACCEPTED")):
+            return "ACCOUNTED_FOR"
+    elif field == "outcome":
+        if v.startswith("NOT"):
+            return "NOT_ACHIEVED"
+        if v.startswith("PARTIAL"):
+            return "PARTIAL"
+        if v.startswith("ACHIEVED"):
+            return "ACHIEVED"
+    return None
+
+
+_JUDGMENT_RE = {
+    "validity": re.compile(r"LOCAL\s+VALIDITY\s*:\s*(.+)", re.I),
+    "dependencies": re.compile(r"DEPENDENCY\s+STATUS\s*:\s*(.+)", re.I),
+    "outcome": re.compile(r"ASSIGNMENT\s+OUTCOME\s*:\s*(.+)", re.I),
+}
+
+
+def parse_review(reviewer_output: str) -> Review | None:
+    """Parse the three judgment lines (last occurrence of each wins).
+
+    Returns None unless all three are present and recognisable.
+    """
+    found: dict[str, str] = {}
+    for raw in reviewer_output.splitlines():
+        line = raw.strip().strip("*_`>- ").replace("**", "")
+        for field, rx in _JUDGMENT_RE.items():
+            m = rx.match(line)
+            if m:
+                val = _norm_judgment(field, m.group(1))
+                if val:
+                    found[field] = val
+    if len(found) != 3:
+        return None
+    return Review(found["validity"], found["dependencies"], found["outcome"])
+
+
 def extract_verdict(verifier_output: str) -> str:
-    """Extract the VERDICT line from verifier output, or return empty string."""
+    """Summarise a review as a single VERDICT line, or return "".
+
+    Understands the three-judgment format and, for runs made before it,
+    the legacy ``VERDICT: CORRECT | ...`` line.
+    """
+    review = parse_review(verifier_output)
+    if review is not None:
+        return review.verdict_line()
     for line in reversed(verifier_output.splitlines()):
         line = line.strip()
         if line.startswith("VERDICT:"):
@@ -749,8 +1134,28 @@ def format_search_prompt(query: str, context: str) -> str:
     return "\n".join(parts)
 
 
-def format_initial_whiteboard(theorem: str, mode: str) -> str:
+def format_initial_whiteboard(theorem: str, mode: str, research: bool = False) -> str:
     theorem_text = theorem.strip()
+    if research and mode == "prove":
+        return f"""## Goal
+
+**Research target.** It may be true, false, or remain unresolved within the budget.
+
+### Target
+{theorem_text}
+
+## Claims
+
+(none yet - one line each: [[slug]], status, open assumptions)
+
+## Plan
+
+- [ ] Identify precise, useful sub-questions and how each relates to the target.
+
+## Checkpoint
+
+(none)
+"""
     if mode == "prove_and_formalize":
         return f"""## Goal
 
@@ -806,8 +1211,30 @@ Produce a proof of this theorem:
     raise ValueError(f"Invalid mode: {mode}")
 
 
-def discussion_system_prompt() -> str:
+def discussion_system_prompt(research: bool = False) -> str:
     """System prompt for the discussion call - user-facing, no planner actions."""
+    if research:
+        return (
+            "You are a senior research mathematician writing the final synthesis of a "
+            "research effort on a statement that may still be unresolved.\n"
+            "\n"
+            "The reader is the person who posed the problem. Write from the exact claims in "
+            "the supplied repo items, not from memory or paraphrase. Cover: the exact target "
+            "and its current status; results added in this run; inherited results (kept "
+            "separate from new ones); conditional results with their open assumptions; "
+            "approaches that failed and why; remaining gaps; proposed next questions.\n"
+            "\n"
+            "Every mathematical assertion must be one of: a faithfully stated claim from a "
+            "repo item, linked with [[slug]]; an explicitly conditional claim with its "
+            "assumptions; an unresolved question; or a proposal, labeled as such. Do not "
+            "derive new consequences; if you suggest one, label it \"unchecked\". Preserve "
+            "every qualifier: some vs every, average vs worst case, parameter ranges, passing "
+            "vs failing a test, necessary vs sufficient, the direction of each implication. "
+            "An informal review is not formal verification.\n"
+            "\n"
+            "Do NOT reference internal system actions (spawn, read_theorem, write_items, "
+            "etc.). Use $ and $$ for LaTeX math."
+        )
     return (
         "You are a senior research mathematician writing a brief post-mortem "
         "discussion of a proof effort.\n"
@@ -833,11 +1260,18 @@ def format_discussion_prompt(
     proof: str = "",
     has_proof_md: bool = False,
     has_proof_lean: bool = False,
+    claim_materials: str = "",
+    research: bool = False,
 ) -> str:
     parts = [
         f"# Theorem\n\n{theorem}",
         f"\n\n# Final Whiteboard\n\n{whiteboard}",
     ]
+    if claim_materials:
+        parts.append(
+            "\n\n# Repo Items Linked from the Whiteboard (exact text)\n\n"
+            f"{claim_materials}"
+        )
     # Explicit submission status so the LLM knows what actually happened,
     # regardless of whether the whiteboard was updated after submission.
     status_lines = []
@@ -852,6 +1286,14 @@ def format_discussion_prompt(
     if proof:
         parts.append(f"\n\n# Proof\n\n{proof}")
     parts.append(f"\n\n{steps_taken} steps taken. Budget: {budget_summary}.")
+    if research:
+        parts.append(
+            "\n\nWrite the final synthesis. Begin by stating the exact target. Then cover: "
+            "current status, new results (with [[slug]] links and their status), inherited "
+            "results, conditional results and their assumptions, failed approaches, remaining "
+            "gaps, and proposed next questions (labeled as proposals). Use $ and $$ for math."
+        )
+        return "".join(parts)
     parts.append(
         "\n\nWrite a brief discussion. Begin by stating exactly what theorem was being proved "
         "(copy or paraphrase the statement precisely). Then cover: result, approaches tried, "
@@ -859,6 +1301,93 @@ def format_discussion_prompt(
         "Reference repo items with [[slug]] links - the reader will have access to the full repo."
     )
     return "".join(parts)
+
+
+# ── Discussion review ─────────────────────────────────────
+
+DISCUSSION_VERDICTS = ("ACCEPTED", "NEEDS CORRECTION")
+
+
+def discussion_review_system_prompt() -> str:
+    return (
+        "You are a fresh reviewer checking the final discussion of a proof or research "
+        "effort against the records it summarizes.\n"
+        "\n"
+        "Compare every mathematical assertion in the discussion with the supplied "
+        "theorem, whiteboard and repo items. Report each assertion that:\n"
+        "- changes a quantifier (some -> every, an average -> a worst-case or pointwise bound);\n"
+        "- reverses an implication or a test (primes failing a test -> primes passing it);\n"
+        "- drops a hypothesis, parameter range, distribution or other qualifier;\n"
+        "- turns a necessary condition into a sufficient proof or contradiction, or one "
+        "restricted construction into a statement about all objects;\n"
+        "- presents a conditional result as unconditional, or an informal review as formal "
+        "verification;\n"
+        "- presents an inherited result as new, or claims more than the records support;\n"
+        "- introduces a new mathematical deduction that no record supports.\n"
+        "\n"
+        "Only the materials shown were supplied. If an assertion cites an item that is not "
+        "shown, say it could not be checked; that is not the same as being wrong.\n"
+        "\n"
+        "For each problem give: the quoted assertion, what the records actually support, and "
+        "the minimal correction. Write \"none found\" if there are none; do not invent "
+        "objections.\n"
+        "\n"
+        "End with exactly one line:\n"
+        "DISCUSSION VERDICT: ACCEPTED\n"
+        "or\n"
+        "DISCUSSION VERDICT: NEEDS CORRECTION\n"
+    )
+
+
+def format_discussion_review_prompt(
+    theorem: str, whiteboard: str, discussion: str,
+    materials: str, unavailable=(),
+) -> str:
+    parts = [
+        f"# Theorem\n\n{theorem}",
+        f"# Final Whiteboard\n\n{whiteboard}",
+    ]
+    if materials:
+        parts.append(f"# Repo Items Cited by the Discussion (exact text)\n\n{materials}")
+    if unavailable:
+        listed = ", ".join(f"[[{m}]]" for m in unavailable)
+        parts.append(
+            "# Not Supplied\n\n"
+            f"These cited items are missing from the repo or too large for this call: "
+            f"{listed}. Assertions resting on them could not be checked."
+        )
+    parts.append(f"# Discussion Under Review\n\n{discussion}")
+    parts.append(
+        "# Your Task\n\nCheck the discussion against the records above and end with the "
+        "DISCUSSION VERDICT line."
+    )
+    return "\n\n".join(parts)
+
+
+def parse_discussion_verdict(text: str) -> str:
+    """Return "ACCEPTED", "NEEDS CORRECTION", or "" if no verdict line."""
+    for line in reversed(text.splitlines()):
+        line = line.strip().strip("*_` ").replace("**", "")
+        m = re.match(r"DISCUSSION\s+VERDICT\s*:\s*(.+)", line, re.I)
+        if m:
+            v = m.group(1).upper()
+            if "NEEDS" in v or "CORRECTION" in v:
+                return "NEEDS CORRECTION"
+            if "ACCEPTED" in v:
+                return "ACCEPTED"
+    return ""
+
+
+def format_discussion_revision_prompt(draft: str, review: str) -> str:
+    return (
+        f"# Draft Discussion\n\n{draft}\n\n"
+        f"# Review of the Draft\n\n{review}\n\n"
+        "# Your Task\n\n"
+        "Rewrite the discussion, applying the review's corrections. Only remove, "
+        "qualify or correct the flagged assertions; keep everything else as it was. "
+        "Do not add new mathematical claims or deductions. Output only the revised "
+        "discussion."
+    )
 
 
 # ── Planner retry ──────────────────────────────────────────

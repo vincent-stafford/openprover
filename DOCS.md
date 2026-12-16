@@ -339,7 +339,9 @@ runs/<slug>-<timestamp>/
   WHITEBOARD.md                - latest whiteboard state (enables resume)
   PROOF.md                     - written only if proof found
   PROOF.lean                   - formal Lean proof (if lean mode)
-  DISCUSSION.md                - post-session analysis
+  DISCUSSION.md                - post-session analysis (headed by its review status)
+  DISCUSSION_REVIEW.md         - review of the discussion against cited repo items
+  DISCUSSION_DRAFT.md          - unrevised discussion (only if the review asked for corrections)
   run_config.toml              - saved run configuration (for resume)
   repo/
     *.md                       - repository items (lemmas, observations, etc.)
@@ -362,7 +364,21 @@ runs/<slug>-<timestamp>/
 
 ## Verification
 
-**Informal verification** (all modes): Workers can be tasked with verification by the planner. A verifier worker sees only the proof text (not the reasoning that produced it) and must end its response with `VERDICT: CORRECT` or `VERDICT: INCORRECT`. The planner is instructed to verify proofs before submitting. The `--verifier` / `--no-verifier` flag controls whether an automatic LLM verifier runs after each worker.
+**Informal verification** (all modes): The `--verifier` / `--no-verifier` flag controls whether an automatic LLM reviewer runs after each worker. The reviewer receives the task, exactly the `[[slug]]` materials the worker received, any repo items the worker cited, and a list of links that did not resolve. It reports the exact claim established, dependencies used, the first concrete gap, a scope check and a minimal next action, and ends with three judgments:
+
+```
+LOCAL VALIDITY: VALID | GAP_OR_ERROR | UNDETERMINED
+DEPENDENCY STATUS: ACCOUNTED_FOR | OPEN_ASSUMPTIONS | MISSING_MATERIAL
+ASSIGNMENT OUTCOME: ACHIEVED | PARTIAL | NOT_ACHIEVED
+```
+
+`prompts.parse_review` turns these into one status: `ACCEPTED` (valid, accounted for, achieved), `PARTIAL`, `CONDITIONAL`, `MISSING MATERIAL`, `UNDETERMINED`, `GAP` or `NOT ACHIEVED`. Older runs' `VERDICT: CORRECT` lines are still read.
+
+Operational failures are kept out of mathematical review: a worker call that errored is not reviewed, and the planner sees `OPERATIONAL FAILURE`, `INCOMPLETE OUTPUT` (output cut off at the token limit) or `MISSING MATERIAL` notes next to the worker result. If the planner's own response was cut off and its decision had to be forced, `submit_proof` / `submit_lean_proof` in that step are refused.
+
+At the end of a run, `DISCUSSION.md` is reviewed against the whiteboard and the repo items it cites (checking quantifiers, averages vs worst cases, reversed implications, necessary vs sufficient, inherited vs new). If the review asks for corrections, the discussion is revised once; the file is headed with whether it was reviewed, revised, or left unreviewed.
+
+**Research mode** (`--research`, informal `prove` mode): The planner may reason about strategy (new deductions stay candidates until reviewed), assigns task packets (exact objective, connection to the target, dependencies with status, open assumptions, prior attempts, permitted outputs), stores results as claims with status and provenance, and limits repairs of the same gap to two. Workers return the exact claim, argument, ranges, open assumptions and whether the objective was achieved. `submit_proof` triggers a fresh review of the submitted item and is rejected unless it is `ACCEPTED`. Without the flag, the competition-style prompts are used unchanged.
 
 **Formal verification** (lean modes): When `--lean-project` is provided, the system supports automatic Lean 4 verification:
 

@@ -127,9 +127,12 @@ class StepsMixin:
                 line += f'\n  {DIM}•{RESET} {label}'
                 verdict = verdicts.get(widx, "")
                 if verdict:
-                    if "CORRECT" in verdict and "FLAWED" not in verdict:
+                    if ("VERDICT: ACCEPTED" in verdict
+                            or ("CORRECT" in verdict and "FLAWED" not in verdict)):
                         line += f'\n    {GREEN}{verdict}{RESET}'
-                    elif "CRITICALLY FLAWED" in verdict:
+                    elif ("CRITICALLY FLAWED" in verdict
+                          or "VERDICT: GAP" in verdict
+                          or "VERDICT: NOT ACHIEVED" in verdict):
                         line += f'\n    {RED}{verdict}{RESET}'
                     else:
                         line += f'\n    {YELLOW}{verdict}{RESET}'
